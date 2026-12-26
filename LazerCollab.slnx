@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="osu.Desktop/osu.Desktop.csproj" />
+  <Project Path="osu.Game.Rulesets.Osu/osu.Game.Rulesets.Osu.csproj" />
+  <Project Path="osu.Game/osu.Game.csproj" />
+</Solution>

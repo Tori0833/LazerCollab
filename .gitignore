@@ -1,0 +1,45 @@
+# Build & publish artifacts
+bin/
+obj/
+/publish/
+/installer/
+/TestResults/
+*.user
+*.suo
+*.pdb
+*.log
+*.tmp
+
+# Local portable runtime data & user files (root-anchored so osu.Game/Beatmaps etc. are never ignored)
+/data/
+/beatmaps/
+/logs/
+/cache/
+/exports/
+/files/
+/client.realm*
+/framework.ini
+/game.ini
+/input.json
+/storage.ini
+/recent-maps.json
+/songs-cache.json
+/songs-folder.txt
+/profile.json
+
+# Secrets & keys
+*.ppk
+*.pem
+*.key
+.env
+.env.*
+
+# IDE / OS
+.vs/
+.idea/
+.vscode/
+Thumbs.db
+Desktop.ini
+.DS_Store
+__pycache__/
+*.pyc
