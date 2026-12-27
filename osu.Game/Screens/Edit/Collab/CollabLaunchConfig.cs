@@ -1,6 +1,8 @@
 // Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
+using System;
+
 namespace osu.Game.Screens.Edit.Collab
 {
     /// <summary>
@@ -8,6 +10,12 @@ namespace osu.Game.Screens.Edit.Collab
     /// </summary>
     public static class CollabLaunchConfig
     {
+        /// <summary>
+        /// Stable per-process session identifier sent to the relay server so beatmap-switch
+        /// reconnects immediately evict the previous socket instead of leaving ghost duplicate users.
+        /// </summary>
+        public static readonly string SessionId = Guid.NewGuid().ToString("N")[..12];
+
         public static string? AutoJoinUrl { get; set; }
 
         public static bool AutoHost { get; set; }
@@ -33,6 +41,8 @@ namespace osu.Game.Screens.Edit.Collab
 
         public static bool RejoinShouldBroadcastPackage { get; set; }
 
+        public static string? RejoinSwitchNotice { get; set; }
+
         public static string? LastAppliedPackageHash { get; set; }
 
         public static void ClearRejoin()
@@ -42,6 +52,7 @@ namespace osu.Game.Screens.Edit.Collab
             RejoinPassword = null;
             RejoinHostToken = null;
             RejoinShouldBroadcastPackage = false;
+            RejoinSwitchNotice = null;
             LastAppliedPackageHash = null;
         }
     }

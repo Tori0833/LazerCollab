@@ -10,6 +10,7 @@ using osu.Framework.Input;
 using osu.Framework.Input.Bindings;
 using osu.Framework.Input.Events;
 using osu.Game.Graphics;
+using osu.Game.Graphics.Containers;
 using osu.Game.Graphics.Sprites;
 using osu.Game.Graphics.UserInterface;
 using osu.Game.Input.Bindings;
@@ -20,10 +21,11 @@ using osuTK.Graphics;
 namespace osu.Game.Screens.Edit.Collab
 {
     /// <summary>
-    /// Full-screen blocking overlay shown to room joiners while the host is selecting
-    /// or transferring a new beatmap, preventing edits and clearly explaining why the screen is paused.
+    /// Full-screen modal blocking overlay shown to room joiners while the host is selecting
+    /// or transferring a new beatmap. Uses FocusedOverlayContainer so it reliably shows from
+    /// hidden state, pauses playback, and blocks all pointer, scroll, and keyboard input.
     /// </summary>
-    public partial class CollabFreezeOverlay : CompositeDrawable, IKeyBindingHandler<GlobalAction>, IKeyBindingHandler<PlatformAction>
+    public partial class CollabFreezeOverlay : FocusedOverlayContainer, IKeyBindingHandler<GlobalAction>, IKeyBindingHandler<PlatformAction>
     {
         [Resolved(canBeNull: true)]
         private CollabSessionController? collab { get; set; }
@@ -36,16 +38,17 @@ namespace osu.Game.Screens.Edit.Collab
 
         private Container card = null!;
         private OsuSpriteText titleText = null!;
-        private OsuSpriteText subtitleText = null!;
+        private OsuTextFlowContainer subtitleFlow = null!;
         private LoadingSpinner spinner = null!;
-        private bool isFrozen;
 
         public CollabFreezeOverlay()
         {
             RelativeSizeAxes = Axes.Both;
             Depth = -250;
-            Alpha = 0;
         }
+
+        protected override bool BlockPositionalInput => State.Value == Visibility.Visible;
+        protected override bool BlockNonPositionalInput => State.Value == Visibility.Visible;
 
         [BackgroundDependencyLoader]
         private void load()
@@ -55,13 +58,13 @@ namespace osu.Game.Screens.Edit.Collab
                 new Box
                 {
                     RelativeSizeAxes = Axes.Both,
-                    Colour = Color4.Black.Opacity(0.76f),
+                    Colour = Color4.Black.Opacity(0.78f),
                 },
                 card = new Container
                 {
                     Anchor = Anchor.Centre,
                     Origin = Anchor.Centre,
-                    Width = 460,
+                    Width = 480,
                     AutoSizeAxes = Axes.Y,
                     Masking = true,
                     CornerRadius = 12,
@@ -97,19 +100,25 @@ namespace osu.Game.Screens.Edit.Collab
                                     Font = OsuFont.TorusAlternate.With(size: 20, weight: FontWeight.Bold),
                                     Colour = colourProvider.Highlight1,
                                 },
-                                subtitleText = new OsuSpriteText
+                                subtitleFlow = new OsuTextFlowContainer(t =>
+                                {
+                                    t.Font = OsuFont.Default.With(size: 13);
+                                    t.Colour = colourProvider.Light2;
+                                })
                                 {
                                     Anchor = Anchor.TopCentre,
                                     Origin = Anchor.TopCentre,
-                                    Text = "Please wait while the host selects and syncs the new beatmap.",
-                                    Font = OsuFont.Default.With(size: 13),
-                                    Colour = colourProvider.Light2,
+                                    RelativeSizeAxes = Axes.X,
+                                    AutoSizeAxes = Axes.Y,
+                                    TextAnchor = Anchor.TopCentre,
                                 },
                             }
                         }
                     }
                 }
             };
+
+            subtitleFlow.Text = "Please wait while the host selects and syncs the new beatmap.";
         }
 
         protected override void LoadComplete()
@@ -117,60 +126,78 @@ namespace osu.Game.Screens.Edit.Collab
             base.LoadComplete();
 
             if (collab != null)
-                collab.FreezeStateChanged += refreshState;
+                collab.FreezeStateChanged += onFreezeStateChanged;
 
-            refreshState();
+            applyFreezeState();
         }
 
-        private void refreshState() => Schedule(() =>
+        private void onFreezeStateChanged()
+        {
+            // CollabSessionController fires FreezeStateChanged on the update thread.
+            // Applying synchronously avoids osu.Framework's hidden-drawable Scheduler skip when Alpha == 0.
+            applyFreezeState();
+        }
+
+        private void applyFreezeState()
         {
             bool shouldFreeze = collab?.IsFrozenByHostSwitch == true;
 
             if (shouldFreeze)
             {
                 titleText.Text = collab!.FreezeTitle;
-                subtitleText.Text = collab.FreezeSubtitle;
-                spinner.Show();
+                subtitleFlow.Text = collab.FreezeSubtitle;
 
                 if (editorClock?.IsRunning == true)
                     editorClock.Stop();
 
-                if (!isFrozen)
-                {
-                    isFrozen = true;
-                    this.FadeIn(160, Easing.OutQuint);
-                    card.ScaleTo(0.95f).ScaleTo(1f, 200, Easing.OutQuint);
-                }
+                if (State.Value != Visibility.Visible)
+                    Show();
             }
-            else if (isFrozen)
+            else if (State.Value == Visibility.Visible)
             {
-                isFrozen = false;
-                spinner.Hide();
-                this.FadeOut(150, Easing.OutQuint);
+                Hide();
             }
-        });
+        }
 
-        public override bool HandlePositionalInput => isFrozen;
-        public override bool HandleNonPositionalInput => isFrozen;
+        protected override void PopIn()
+        {
+            spinner.Show();
+            this.FadeIn(160, Easing.OutQuint);
+            card.ScaleTo(0.95f).ScaleTo(1f, 200, Easing.OutQuint);
+        }
 
-        protected override bool OnMouseDown(MouseDownEvent e) => isFrozen;
-        protected override bool OnClick(ClickEvent e) => isFrozen;
-        protected override bool OnDoubleClick(DoubleClickEvent e) => isFrozen;
-        protected override bool OnDragStart(DragStartEvent e) => isFrozen;
-        protected override bool OnScroll(ScrollEvent e) => isFrozen;
-        protected override bool OnHover(HoverEvent e) => isFrozen;
-        protected override bool OnKeyDown(KeyDownEvent e) => isFrozen;
+        protected override void PopOut()
+        {
+            spinner.Hide();
+            this.FadeOut(150, Easing.OutQuint);
+        }
 
-        public bool OnPressed(KeyBindingPressEvent<GlobalAction> e) => isFrozen;
+        protected override void Update()
+        {
+            base.Update();
+
+            if (State.Value == Visibility.Visible && editorClock?.IsRunning == true)
+                editorClock.Stop();
+        }
+
+        protected override bool OnMouseDown(MouseDownEvent e) => State.Value == Visibility.Visible;
+        protected override bool OnClick(ClickEvent e) => State.Value == Visibility.Visible;
+        protected override bool OnDoubleClick(DoubleClickEvent e) => State.Value == Visibility.Visible;
+        protected override bool OnDragStart(DragStartEvent e) => State.Value == Visibility.Visible;
+        protected override bool OnScroll(ScrollEvent e) => State.Value == Visibility.Visible;
+        protected override bool OnHover(HoverEvent e) => State.Value == Visibility.Visible;
+        protected override bool OnKeyDown(KeyDownEvent e) => State.Value == Visibility.Visible;
+
+        public bool OnPressed(KeyBindingPressEvent<GlobalAction> e) => State.Value == Visibility.Visible;
         public void OnReleased(KeyBindingReleaseEvent<GlobalAction> e) { }
 
-        public bool OnPressed(KeyBindingPressEvent<PlatformAction> e) => isFrozen;
+        public bool OnPressed(KeyBindingPressEvent<PlatformAction> e) => State.Value == Visibility.Visible;
         public void OnReleased(KeyBindingReleaseEvent<PlatformAction> e) { }
 
         protected override void Dispose(bool isDisposing)
         {
             if (collab != null)
-                collab.FreezeStateChanged -= refreshState;
+                collab.FreezeStateChanged -= onFreezeStateChanged;
 
             base.Dispose(isDisposing);
         }

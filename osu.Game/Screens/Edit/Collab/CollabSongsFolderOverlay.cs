@@ -331,7 +331,7 @@ namespace osu.Game.Screens.Edit.Collab
                                     new FillFlowContainer
                                     {
                                         RelativeSizeAxes = Axes.X,
-                                        AutoSizeAxes = Axes.Y,
+                                        Height = 28,
                                         Direction = FillDirection.Horizontal,
                                         Spacing = new Vector2(8, 0),
                                         Children = new Drawable[]
@@ -347,8 +347,8 @@ namespace osu.Game.Screens.Edit.Collab
                                             sortDropdown = new SlimEnumDropdown<SortMode>
                                             {
                                                 Width = 165,
-                                                Anchor = Anchor.CentreLeft,
-                                                Origin = Anchor.CentreLeft,
+                                                Anchor = Anchor.TopLeft,
+                                                Origin = Anchor.TopLeft,
                                                 Current = { Value = SortMode.Title },
                                             },
                                             sortDirButton = new RoundedButton
@@ -373,8 +373,8 @@ namespace osu.Game.Screens.Edit.Collab
                                             collectionDropdown = new SlimStringDropdown
                                             {
                                                 Width = 260,
-                                                Anchor = Anchor.CentreLeft,
-                                                Origin = Anchor.CentreLeft,
+                                                Anchor = Anchor.TopLeft,
+                                                Origin = Anchor.TopLeft,
                                             },
                                         }
                                     }

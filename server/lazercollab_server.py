@@ -47,8 +47,8 @@ MAX_ROOMS_CREATED_PER_IP_PER_MIN = int(os.environ.get("LAZERCOLLAB_MAX_ROOMS_MIN
 MAX_FAILED_JOINS_PER_MIN = int(os.environ.get("LAZERCOLLAB_MAX_FAILED_JOINS_MIN", "10"))
 BRUTE_FORCE_BAN_SEC = int(os.environ.get("LAZERCOLLAB_BAN_SEC", "300"))
 
-CLIENT_MSG_RATE_PER_SEC = 70.0
-CLIENT_MSG_BURST = 140.0
+CLIENT_MSG_RATE_PER_SEC = 90.0
+CLIENT_MSG_BURST = 180.0
 CLIENT_WRITE_TIMEOUT_SEC = 5.0
 IDLE_ROOM_TTL_SEC = 2 * 60 * 60  # 2 hours
 
@@ -117,12 +117,14 @@ def sanitize_presence(raw_peer: dict, client_id: str, is_host: bool) -> dict:
 
 
 class ClientConn:
-    def __init__(self, client_id: str, peer_ip: str, writer: asyncio.StreamWriter):
+    def __init__(self, client_id: str, peer_ip: str, writer: asyncio.StreamWriter, session_id: str = ""):
         self.client_id = client_id
         self.peer_ip = peer_ip
+        self.session_id = session_id
         self.writer = writer
         self.send_lock = asyncio.Lock()
         self.closed = False
+        self.replaced = False
         self.last_seen = time.time()
         self.tokens = CLIENT_MSG_BURST
         self.last_token_refill = time.time()
@@ -442,6 +444,7 @@ async def handle_connection(reader: asyncio.StreamReader, writer: asyncio.Stream
         action = (query_params.get("action", ["join"])[0] or "join").strip().lower()
         provided_password = (query_params.get("password", [""])[0] or "").strip()[:64]
         provided_host_token = (query_params.get("hostToken", [""])[0] or "").strip()[:64]
+        provided_session_id = (query_params.get("sid", [""])[0] or "").strip()[:32]
 
         headers: Dict[str, str] = {}
         for line in lines[1:]:
@@ -492,7 +495,7 @@ async def handle_connection(reader: asyncio.StreamReader, writer: asyncio.Stream
         writer.write(handshake)
         await asyncio.wait_for(writer.drain(), timeout=CLIENT_WRITE_TIMEOUT_SEC)
 
-        conn = ClientConn(client_id, peer_ip, writer)
+        conn = ClientConn(client_id, peer_ip, writer, session_id=provided_session_id)
 
         if is_temp_banned(peer_ip):
             await conn.send_text(json.dumps({
@@ -649,8 +652,29 @@ async def handle_connection(reader: asyncio.StreamReader, writer: asyncio.Stream
 
             room = existing
 
+        # Deduplicate reconnects/beatmap-switches from the same app instance (sid) immediately
+        # so half-closed sockets behind Cloudflare/NAT never leave ghost duplicate users in the room.
+        if provided_session_id:
+            stale_ids = [
+                cid for cid, existing_conn in list(room.clients.items())
+                if cid != client_id and existing_conn.session_id and existing_conn.session_id == provided_session_id
+            ]
+            for old_cid in stale_ids:
+                old_conn = room.clients.pop(old_cid, None)
+                room.peers.pop(old_cid, None)
+                if old_conn is not None:
+                    old_conn.replaced = True
+                    try:
+                        await old_conn.close()
+                    except Exception:
+                        pass
+                if room.host_id == old_cid:
+                    room.host_id = client_id
+                await broadcast(room, json.dumps({"type": "peer_left", "clientId": old_cid}), exclude_id=client_id)
+                log(f"DEDUP old={old_cid} new={client_id} sid={provided_session_id} room={room.room_code}")
+
         room.clients[client_id] = conn
-        log(f"JOIN  client={client_id} room={room.room_code} action={action} locked={bool(room.password)} from={peer_ip} (room_clients={len(room.clients)}, total_rooms={len(rooms)}, total_conns={total_active_conns})")
+        log(f"JOIN  client={client_id} room={room.room_code} action={action} sid={provided_session_id or '-'} locked={bool(room.password)} from={peer_ip} (room_clients={len(room.clients)}, total_rooms={len(rooms)}, total_conns={total_active_conns})")
 
         welcome = {
             "type": "welcome",
@@ -813,6 +837,10 @@ async def handle_connection(reader: asyncio.StreamReader, writer: asyncio.Stream
                     continue
 
                 pkg = msg["package"]
+                # Refill rate-limit bucket after a legitimate large .osz upload so normal traffic
+                # immediately following upload completion never triggers a false KICK_FLOOD.
+                conn.tokens = CLIENT_MSG_BURST
+                conn.rate_violations = 0
                 room.switch_state = None
                 room.switch_committing = False
                 room.cancel_switch_timeout()
@@ -869,7 +897,7 @@ async def handle_connection(reader: asyncio.StreamReader, writer: asyncio.Stream
             else:
                 active_conns_by_ip[tracked_ip] = remaining_ip
 
-        if room is not None:
+        if room is not None and not (conn is not None and conn.replaced):
             room.clients.pop(client_id, None)
             room.peers.pop(client_id, None)
             left_msg = json.dumps({"type": "peer_left", "clientId": client_id})
@@ -927,12 +955,12 @@ async def handle_connection(reader: asyncio.StreamReader, writer: asyncio.Stream
 async def reaper_loop() -> None:
     """Periodically ping clients, reap stale connections/idle rooms, and prune rate-limit history."""
     while True:
-        await asyncio.sleep(15.0)
+        await asyncio.sleep(10.0)
         now = time.time()
 
         for key, room in list(rooms.items()):
             for cid, conn in list(room.clients.items()):
-                if conn.closed or (now - conn.last_seen > 45.0):
+                if conn.closed or (now - conn.last_seen > 25.0):
                     room.clients.pop(cid, None)
                     room.peers.pop(cid, None)
                     await conn.close()

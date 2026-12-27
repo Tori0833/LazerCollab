@@ -9,8 +9,8 @@
     <Title>LazerCollab</Title>
     <Product>LazerCollab</Product>
     <ApplicationIcon>lazer.ico</ApplicationIcon>
-    <Version>1.4.1</Version>
-    <FileVersion>1.4.1</FileVersion>
+    <Version>1.4.2</Version>
+    <FileVersion>1.4.2</FileVersion>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <CETCompat>false</CETCompat>
   </PropertyGroup>

@@ -371,7 +371,7 @@ namespace osu.Game.Screens.Edit.Collab
                                                         new Container
                                                         {
                                                             RelativeSizeAxes = Axes.X,
-                                                            AutoSizeAxes = Axes.Y,
+                                                            Height = 28,
                                                             Depth = -50,
                                                             Children = new Drawable[]
                                                             {

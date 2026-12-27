@@ -106,6 +106,7 @@ namespace osu.Game.Screens.Edit.Collab
         private bool hostSwitchBrowsing;
         private bool dirtyBeatmapBroadcast;
         private bool pendingPackageBroadcast;
+        private volatile bool isUploadingPackage;
         private bool hasActiveRemoteDrag;
         private bool lastSentUnsaved;
         private double lastAnyEditTime = -10000;
@@ -234,13 +235,20 @@ namespace osu.Game.Screens.Edit.Collab
                 bool shouldBroadcastPkg = CollabLaunchConfig.RejoinShouldBroadcastPackage;
                 string rejoinPassword = CollabLaunchConfig.RejoinPassword ?? string.Empty;
                 string rejoinHostToken = CollabLaunchConfig.RejoinHostToken ?? string.Empty;
+                string? switchNotice = CollabLaunchConfig.RejoinSwitchNotice;
 
                 CollabLaunchConfig.RejoinRoomUrl = null;
                 CollabLaunchConfig.RejoinShouldBroadcastPackage = false;
                 CollabLaunchConfig.RejoinPassword = null;
                 CollabLaunchConfig.RejoinHostToken = null;
+                CollabLaunchConfig.RejoinSwitchNotice = null;
 
-                Schedule(() => reconnectAfterBeatmapSwitch(rejoinUrl, wasHost, shouldBroadcastPkg, rejoinPassword, rejoinHostToken));
+                Schedule(() =>
+                {
+                    reconnectAfterBeatmapSwitch(rejoinUrl, wasHost, shouldBroadcastPkg, rejoinPassword, rejoinHostToken);
+                    if (!string.IsNullOrWhiteSpace(switchNotice))
+                        notifications?.Post(new SimpleNotification { Text = switchNotice });
+                });
             }
             else if (!string.IsNullOrWhiteSpace(CollabLaunchConfig.AutoJoinUrl))
             {
@@ -591,6 +599,7 @@ namespace osu.Game.Screens.Edit.Collab
             string clean = stripQuery(baseUrl);
             var sb = new StringBuilder(clean);
             sb.Append("?action=").Append(Uri.EscapeDataString(action));
+            sb.Append("&sid=").Append(Uri.EscapeDataString(CollabLaunchConfig.SessionId));
             if (!string.IsNullOrEmpty(password))
                 sb.Append("&password=").Append(Uri.EscapeDataString(password));
             if (!string.IsNullOrEmpty(hostToken))
@@ -724,6 +733,7 @@ namespace osu.Game.Screens.Edit.Collab
                 }.Serialize();
 
                 PrepareBeatmapSwitchRejoin(broadcastNewPackage: true, appliedPackageHash: null, preDisconnectMessage: commitJson);
+                CollabLaunchConfig.RejoinSwitchNotice = "Switched beatmap — syncing to collaborators...";
             }
 
             return true;
@@ -862,8 +872,11 @@ namespace osu.Game.Screens.Edit.Collab
             {
                 _ = Task.Run(async () =>
                 {
+                    bool acquiredLock = false;
                     try
                     {
+                        acquiredLock = await sendLock.WaitAsync(TimeSpan.FromSeconds(1.5)).ConfigureAwait(false);
+
                         if (!string.IsNullOrEmpty(finalMessage) && oldSocket.State == WebSocketState.Open)
                         {
                             using var sendCts = new CancellationTokenSource(TimeSpan.FromSeconds(1.5));
@@ -882,6 +895,11 @@ namespace osu.Game.Screens.Edit.Collab
                     }
                     finally
                     {
+                        if (acquiredLock)
+                        {
+                            try { sendLock.Release(); }
+                            catch { }
+                        }
                         try { oldCts?.Cancel(); }
                         catch { }
                         try { oldSocket.Dispose(); }
@@ -977,6 +995,9 @@ namespace osu.Game.Screens.Edit.Collab
 
         private void handleIncomingMessage(CollabMessage msg, bool isHost, ClientWebSocket ws)
         {
+            if (!ReferenceEquals(socket, ws))
+                return;
+
             switch (msg.Type)
             {
                 case "error":
@@ -1165,7 +1186,13 @@ namespace osu.Game.Screens.Edit.Collab
                         var sw = msg.SwitchState;
                         string title = string.IsNullOrWhiteSpace(sw.HostName) ? "Host is changing beatmap..." : $"{sw.HostName} is changing beatmap...";
                         string subtitle = string.IsNullOrWhiteSpace(sw.Message) ? "Please wait while the host selects and syncs the new beatmap." : sw.Message;
-                        Schedule(() => setFreezeState(true, title, subtitle));
+                        Schedule(() =>
+                        {
+                            bool wasAlreadyFrozen = IsFrozenByHostSwitch;
+                            setFreezeState(true, title, subtitle);
+                            if (!wasAlreadyFrozen || sw.Committing)
+                                notifications?.Post(new SimpleNotification { Text = subtitle });
+                        });
                     }
                     break;
 
@@ -1197,7 +1224,11 @@ namespace osu.Game.Screens.Edit.Collab
                         && !string.Equals(msg.Package.PackageHash, CollabLaunchConfig.LastAppliedPackageHash, StringComparison.Ordinal))
                     {
                         var pkg = msg.Package;
-                        Schedule(() => setFreezeState(true, "Host changed beatmap", $"Downloading & loading {pkg.FileName}..."));
+                        Schedule(() =>
+                        {
+                            setFreezeState(true, "Host changed beatmap", $"Downloading & loading {pkg.FileName}...");
+                            notifications?.Post(new SimpleNotification { Text = $"Host changed beatmap — loading {pkg.FileName}..." });
+                        });
                         _ = Task.Run(() => applyRemoteBeatmapPackageAsync(pkg));
                     }
                     break;
@@ -1581,8 +1612,13 @@ namespace osu.Game.Screens.Edit.Collab
             if (Status != CollabConnectionStatus.Hosting && Status != CollabConnectionStatus.Connected)
                 return;
 
-            // Follow collaborator clock & playback state sync (playback speed is synced in PlaybackControl)
-            if (FollowingClientId != null && peers.TryGetValue(FollowingClientId, out var followed))
+            // Keep editor clock paused while frozen by a host beatmap change (overrides Follow mode).
+            if (IsFrozenByHostSwitch)
+            {
+                if (editorClock.IsRunning)
+                    editorClock.Stop();
+            }
+            else if (FollowingClientId != null && peers.TryGetValue(FollowingClientId, out var followed))
             {
                 double rate = followed.PlaybackRate is >= 0.25 and <= 2.0 ? followed.PlaybackRate : 1.0;
 
@@ -1608,8 +1644,8 @@ namespace osu.Game.Screens.Edit.Collab
                 }
             }
 
-            // Throttled presence broadcast (~30Hz)
-            if (Time.Current - lastPresenceSendTime >= 33)
+            // Throttled presence broadcast (~30Hz); never pile up behind an active package upload or busy sendLock.
+            if (!isUploadingPackage && sendLock.CurrentCount > 0 && Time.Current - lastPresenceSendTime >= 33)
             {
                 lastPresenceSendTime = Time.Current;
                 sendPresence();
@@ -1756,7 +1792,15 @@ namespace osu.Game.Screens.Edit.Collab
                         };
 
                         Logger.Log($"[osu!colab] Uploading beatmap package '{safeName}' ({oszBytes.Length / 1024} KB, hash={hash[..8]})");
-                        await sendTextAsync(msg.Serialize()).ConfigureAwait(false);
+                        isUploadingPackage = true;
+                        try
+                        {
+                            await sendTextAsync(msg.Serialize()).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            isUploadingPackage = false;
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -1894,9 +1938,14 @@ namespace osu.Game.Screens.Edit.Collab
                 CollabLocalFiles.RecordRecentMap(target, wasTransferred: true);
                 CollabLocalFiles.SyncBeatmapFilesToExplorerFolder(null, target, realm, storage);
 
+                string mapLabel = string.IsNullOrWhiteSpace(target.Metadata.Title)
+                    ? pkg.FileName
+                    : $"{target.Metadata.Title} [{target.DifficultyName}]";
+
                 Schedule(() =>
                 {
                     PrepareBeatmapSwitchRejoin(broadcastNewPackage: false, appliedPackageHash: pkg.PackageHash);
+                    CollabLaunchConfig.RejoinSwitchNotice = $"Switched to {mapLabel}.";
                     editor.SwitchToDifficultyForCollab(target);
                 });
             }
@@ -2207,8 +2256,8 @@ namespace osu.Game.Screens.Edit.Collab
                 editor.Saved -= onLocalBeatmapSaved;
 
             // Do not clear Rejoin state here so beatmap switches inside an active room preserve room continuity.
+            // Do not dispose sendLock here because disconnectSocketOnly may still be flushing a final message asynchronously.
             disconnectSocketOnly();
-            sendLock.Dispose();
             base.Dispose(isDisposing);
         }
     }
