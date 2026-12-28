@@ -23,13 +23,17 @@
 - **osu!lazer & osu!stable library browser:** Built-in sorting, collection detection, star ratings, and map attributes.
 - **Room controls:** Password protection, host transfer, kick, and custom/self-hosted relay server support.
 
-## Download
+## Download & Guide
 
-Download the latest Windows installer from [**Releases**](https://github.com/Tori0833/LazerCollab/releases/latest).
+- Download the latest Windows installer from [**Releases**](https://github.com/Tori0833/LazerCollab/releases/latest).
+- See the [**Wiki**](https://github.com/Tori0833/LazerCollab/wiki) for a full feature overview and step-by-step guide on mapping with friends.
 
-## Self-Host Relay Server
+> [!TIP]
+> **Plug & Play:** You do **not** need to set up your own relay server — LazerCollab already connects to a default hosted relay server out of the box. Just install, create or join a room, and start mapping!
 
-Requires Python 3.8+ (no external packages):
+## Self-Host Relay Server (Optional)
+
+Only needed if you want to run your own private relay. Requires Python 3.8+ (no external packages):
 
 ```bash
 python3 server/lazercollab_server.py
